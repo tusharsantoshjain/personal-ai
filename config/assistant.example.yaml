@@ -20,6 +20,7 @@ paths:
   profile: /home/jane/work/assistant-profile.md
   claude_projects: ~/.claude/projects
   claude_project_slug: -home-jane-work
+  copilot_instructions: ~/.copilot/copilot-instructions.md
 
 vault:
   folders:

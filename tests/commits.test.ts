@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
+import { asGithubUser } from '../src/git.ts';
+import { githubSignInChecks } from '../src/setup.ts';
 import { syncCommits } from '../src/sync/commits.ts';
 import { readEvents } from '../src/timeline.ts';
 import { writeVaultFile } from '../src/vault.ts';
@@ -70,4 +72,49 @@ test('commit sync assigns branches, links PRs, marks merged, and is idempotent',
   );
   const again = syncCommits(cfg);
   assert.equal(again.notes + again.events, 0);
+  // fetch fails with an unreachable remote, unless the repo opts out of fetching
+  g(repo, 'remote', 'set-url', 'origin', join(root, 'gone.git'));
+  assert.match(syncCommits(cfg, { fetch: true }).errors.join(), /api: Command failed: .*fetch/);
+  cfg.repositories.find((r) => r.name === 'api')!.fetch = false;
+  assert.deepEqual(syncCommits(cfg, { fetch: true }).errors, []);
+});
+
+test('git signs in to GitHub as the named account, not the active one', () => {
+  const { root } = tmpEnv();
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  // a fake gh: each account's token is "token-<login>"
+  writeFileSync(join(bin, 'gh'), '#!/bin/sh\n[ "$1 $2 $3" = "auth token --user" ] && echo "token-$4"\n', {
+    mode: 0o755,
+  });
+  const fill = execFileSync('git', [...asGithubUser('work-login'), 'credential', 'fill'], {
+    input: 'url=https://github.com/acme/api.git\n\n',
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, GIT_TERMINAL_PROMPT: '0' },
+  });
+  assert.match(fill, /^password=token-work-login$/m);
+  assert.throws(() => asGithubUser('x; rm -rf ~'), /not a GitHub login/);
+});
+
+test('doctor checks that each GitHub account can read a repo of its org', () => {
+  const { cfg, root } = tmpEnv((raw) => {
+    raw.github.accounts = [
+      { login: 'work-login', orgs: ['acme'] },
+      { login: 'other-login', orgs: ['nobody'] },
+    ];
+  });
+  const bare = join(root, 'remote.git');
+  execFileSync('git', ['init', '-q', '--bare', bare]);
+  const repo = join(cfg.paths.workspace, 'api');
+  mkdirSync(repo, { recursive: true });
+  execFileSync('git', ['-C', repo, 'init', '-q']);
+  execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', bare]);
+  cfg.repositories = [{ name: 'api', path: 'api', org: 'acme', project: 'x', stack: 'x', default_branch: 'main' }];
+  const [work, other] = githubSignInChecks(cfg);
+  assert.deepEqual(work, { name: 'github sign-in work-login', status: 'ok', detail: 'reads api' });
+  assert.equal(other!.status, 'warn');
+  execFileSync('git', ['-C', repo, 'remote', 'set-url', 'origin', join(root, 'gone.git')]);
+  const failed = githubSignInChecks(cfg)[0]!;
+  assert.equal(failed.status, 'fail');
+  assert.match(failed.detail, /^api: fatal: .*gone\.git/);
 });

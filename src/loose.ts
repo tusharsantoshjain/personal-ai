@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, relative } from 'node:path';
 import type { Config } from './config.ts';
+import { realPath } from './files.ts';
 import { tryGit } from './git.ts';
 
 export interface LooseEnd {
@@ -25,7 +26,8 @@ export function worktrees(repo: string): string[] {
     .split('\n')
     .filter((l) => l.startsWith('worktree '))
     .map((l) => l.slice(9))
-    .filter((p) => existsSync(p));
+    .filter((p) => existsSync(p))
+    .map(realPath);
 }
 
 /** Main checkouts (a `.git` folder, not a worktree's `.git` file) up to 3 levels under the workspace, plus configured repos. */
@@ -62,7 +64,7 @@ export function workspaceRepos(cfg: Config): string[] {
 /** Work started but not finished: local commits on no remote, uncommitted worktree changes, recent drafts in .scratch. */
 export function looseEnds(cfg: Config, now = Date.now()): LooseEnd[] {
   const ends: LooseEnd[] = [];
-  const ws = cfg.paths.workspace;
+  const ws = realPath(cfg.paths.workspace);
   const rel = (p: string) => relative(ws, p) || '.';
   for (const repo of workspaceRepos(cfg)) {
     const r = { name: basename(repo) };

@@ -27,6 +27,7 @@ export type Desk = {
   snapshot: { text: string; stale: boolean }
   summary: { all: number; action: number; drafts: number; approved: number; failing: number; reviews: number }
   missedRoutines: string[]
+  routineProblems: { routine: string; text: string; since?: string }[]
   groups: { ticket: string; prs: Pr[] }[]
   reviews: Pr[]
   runs: { name: string; status: string; step: string; pr: string }[]

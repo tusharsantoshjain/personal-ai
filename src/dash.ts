@@ -1,7 +1,7 @@
 import type { Config } from './config.ts';
 import { deskData, type DeskPr } from './desk.ts';
 import { looseEnds } from './loose.ts';
-import { lastRunDay, ROUTINES, type RoutineName } from './schedule.ts';
+import { lastRunDay, problemText, ROUTINES, type RoutineName } from './schedule.ts';
 import { mark, paint, paintTone, type Tone } from './style.ts';
 import { localStamp, localWeekday, readEvents } from './timeline.ts';
 
@@ -45,6 +45,9 @@ export function renderDash(cfg: Config, now = new Date()): string[] {
       ...(summary.approved ? [chip('good', `${summary.approved} approved`)] : []),
       ...(summary.reviews ? [chip('warn', `${summary.reviews} to review`)] : []),
       ...(desk.missedRoutines.length ? [chip('bad', `${desk.missedRoutines.join(', ')} missed`)] : []),
+      ...(desk.routineProblems.length
+        ? [chip('bad', `${desk.routineProblems.length} routine problem${desk.routineProblems.length > 1 ? 's' : ''}`)]
+        : []),
     ].join('   '),
   ];
 
@@ -91,8 +94,10 @@ export function renderDash(cfg: Config, now = new Date()): string[] {
   lines.push(...heading('Routines'));
   for (const name of Object.keys(ROUTINES) as RoutineName[]) {
     const ranDay = lastRunDay(cfg, name);
-    const tone: Tone = desk.missedRoutines.includes(name) ? 'bad' : ranDay ? 'good' : 'idle';
+    const problems = desk.routineProblems.filter((p) => p.routine === name);
+    const tone: Tone = desk.missedRoutines.includes(name) || problems.length ? 'bad' : ranDay ? 'good' : 'idle';
     lines.push(` ${mark(tone)} ${name.padEnd(7)} ${paint('dim', ranDay ? `last ran ${ranDay}` : 'has not run yet')}`);
+    for (const p of problems) lines.push(`     ${paintTone('bad', fit(problemText(p), 110))}`);
   }
   return lines;
 }

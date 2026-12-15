@@ -29,6 +29,7 @@ const desk = (): Desk => ({
   snapshot: { text: 'PR data 30 min ago', stale: false },
   summary: { all: 3, action: 1, drafts: 1, approved: 1, failing: 1, reviews: 0 },
   missedRoutines: [],
+  routineProblems: [],
   reviews: [],
   runs: [],
   tickets: [],
@@ -71,6 +72,9 @@ test('group border takes the most urgent tone; the status line sums the desk up'
   expect(worstTone([])).toBe('idle')
   expect(statusLine(desk())).toBe('Desk: \u2717 1 broken \u00b7 \u25cf 1 need action \u00b7 \u2713 1 approved')
   expect(statusLine({ ...desk(), missedRoutines: ['eod'] })).toMatch(/eod missed$/)
+  expect(statusLine({ ...desk(), routineProblems: [{ routine: 'eod', text: 'commits sync: 1 error' }] })).toMatch(
+    /1 routine problem$/,
+  )
   const quiet = { all: 0, action: 0, drafts: 0, approved: 0, failing: 0, reviews: 0 }
   expect(statusLine({ ...desk(), summary: quiet })).toBe(undefined)
 })

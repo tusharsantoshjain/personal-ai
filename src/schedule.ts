@@ -78,3 +78,54 @@ export function missedRoutines(cfg: Config, now = new Date(), agentsDir = launch
       `Routine ${run.name} did not run on ${run.dueDay} (last run: ${run.ranDay ?? 'never'}). Check \`launchctl print gui/$(id -u)/${routineLabel(run.name)}\`.`,
   );
 }
+
+/** One problem of a routine run. `since`: the day the same problem started, when it came back REPEAT_RUNS runs in a row. */
+export interface RoutineProblem {
+  text: string;
+  since?: string;
+}
+export interface LoggedRun {
+  day: string;
+  problems: string[];
+}
+const REPEAT_RUNS = 3;
+
+/** The routine's runs from its log, oldest first, each with its `problem:` lines. Skipped runs are left out. */
+export function loggedRuns(cfg: Config, name: RoutineName): LoggedRun[] {
+  let log: string;
+  try {
+    log = readFileSync(routineLogPath(cfg, name), 'utf8');
+  } catch {
+    return [];
+  }
+  const header = new RegExp(`^(\\d{4}-\\d{2}-\\d{2}) \\d{2}:\\d{2} routine ${name}\\b(.*)$`);
+  const runs: LoggedRun[] = [];
+  let run: LoggedRun | undefined;
+  for (const line of log.split('\n')) {
+    const h = header.exec(line);
+    if (h) {
+      run = h[2]!.includes('skipped') ? undefined : { day: h[1]!, problems: [] };
+      if (run) runs.push(run);
+    } else if (run && line.startsWith('  problem: ')) run.problems.push(line.slice(11));
+  }
+  return runs;
+}
+
+/** What a problem is about: its text before the first ": ", so "commits sync: 30 errors" and "commits sync: 2 errors" are one problem. */
+const problemKey = (text: string) => text.split(': ')[0]!;
+
+/** Problems of the newest run, with `since` for those that came back REPEAT_RUNS or more runs in a row. */
+export function withStreaks(runs: LoggedRun[]): RoutineProblem[] {
+  const last = runs.at(-1);
+  if (!last) return [];
+  return last.problems.map((text) => {
+    let first = runs.length - 1;
+    while (first > 0 && runs[first - 1]!.problems.some((p) => problemKey(p) === problemKey(text))) first--;
+    return runs.length - first >= REPEAT_RUNS ? { text, since: runs[first]!.day } : { text };
+  });
+}
+
+/** Problems of the routine's last logged run. */
+export const lastRunProblems = (cfg: Config, name: RoutineName) => withStreaks(loggedRuns(cfg, name));
+
+export const problemText = (p: RoutineProblem) => (p.since ? `${p.text} (every run since ${p.since})` : p.text);

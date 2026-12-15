@@ -4,7 +4,7 @@ import type { Hit, HookInput } from './types.ts';
 
 export const MCP_IGNORE = /claude-in-chrome|playwright|claude_docs|computer-use|claude_browser|ide__/i;
 export const WRITE_VERB =
-  /(^|_)(create|update|delete|send|post|add|edit|remove|transition|share|trash|publish|upload|archive|merge|assign|set|write|put|patch|move|rename|invite|schedule|reply|forward|complete|label|unlabel|mark|untrash|unmark|apply|copy|append|insert|clear)(_|$)/;
+  /(^|_)(create|update|delete|send|post|add|edit|remove|transition|share|trash|publish|upload|archive|merge|assign|set|write|put|patch|move|rename|invite|schedule|reply|forward|complete|label|unlabel|mark|untrash|unmark|apply|copy|append|insert|clear|submit|respond|connect|request)(_|$)/;
 
 export function classifyMcp(cfg: Config, input: HookInput): Hit[] {
   const name = input.tool_name;

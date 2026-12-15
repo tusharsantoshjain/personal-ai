@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 /** Parsed JSON from a file, or `fallback` when the file is missing or not valid JSON. */
@@ -7,6 +7,18 @@ export function readJson<T>(path: string, fallback: T): T {
     return JSON.parse(readFileSync(path, 'utf8')) as T;
   } catch {
     return fallback;
+  }
+}
+
+/**
+ * The path as the OS spells it, links resolved: what git reports. A workspace behind a link (macOS /var is
+ * /private/var) or a Windows path git prints with forward slashes then compare equal. A missing path is returned as given.
+ */
+export function realPath(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
   }
 }
 

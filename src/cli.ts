@@ -6,6 +6,7 @@ import { resetAgents } from './hook.ts';
 import { lintVault } from './lint.ts';
 import { find, record, resolve, RECORD_KINDS, type RecordKind } from './notes.ts';
 import { rebuildNow } from './now.ts';
+import { writeCopilotInstructions } from './copilot.ts';
 import { formatDigest, runDigest } from './prs.ts';
 import { listRuns, setRun, showRun, startRun, stepRun } from './runs.ts';
 import { doctor, install } from './setup.ts';
@@ -40,6 +41,7 @@ const USAGE = `pai: personal assistant CLI
   record <kind> "<text>" --on <ticket|repo#n|note> [--on ...] [--with <person> ...]
                                  kinds: ${RECORD_KINDS.join(', ')}
   now                            rewrite the generated part of Now.md
+  copilot                        write Copilot CLI's global instructions from the profile, feedback memories, ADRs and policies
   loose-ends                     unpushed commits, uncommitted worktrees, recent drafts in .scratch
   done <ticket>                  remove a finished ticket's worktrees and scratch folder (keeps unsaved work)
   prs [--json]                   open PR and review-request digest
@@ -137,6 +139,11 @@ const COMMANDS: Record<string, Command> = {
     const r = rebuildNow(cfg);
     out(r.text);
     out(r.changed ? 'Now.md updated' : 'Now.md unchanged');
+  },
+  copilot(cfg, rest) {
+    const r = writeCopilotInstructions(cfg);
+    if (!r.path) fail('paths.copilot_instructions is not set in the config');
+    out(`${r.path} ${r.changed ? 'updated' : 'unchanged'}`);
   },
   prs(cfg, rest) {
     const { values } = parseArgs({ args: rest, options: { json: { type: 'boolean' } } });

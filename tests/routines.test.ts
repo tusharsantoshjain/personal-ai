@@ -1,9 +1,18 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { installRoutines, plist, runRoutine, uninstallRoutines, type Exec, type RoutineDeps } from '../src/routines.ts';
+import {
+  claudeFailure,
+  installRoutines,
+  plist,
+  runRoutine,
+  uninstallRoutines,
+  type Exec,
+  type RoutineDeps,
+} from '../src/routines.ts';
+import { lastRunProblems, routineLogPath } from '../src/schedule.ts';
 import { FakeGh, tmpEnv } from './helpers.ts';
 
 const MON = new Date('2026-10-19T04:00:00Z'); // 09:30 IST Monday
@@ -24,6 +33,27 @@ function deps(now: Date, vaultHasRemote = false) {
   const d: RoutineDeps = { exec, gh, now, notify: (t, x) => notes.push(`${t}: ${x}`) };
   return { d, calls, notes };
 }
+
+test('brief retries once when Claude Code is still loading its settings', () => {
+  const { cfg } = tmpEnv();
+  const { d, calls } = deps(MON);
+  let first = true;
+  d.sleep = (ms) => calls.push(['sleep', String(ms)]);
+  const exec = d.exec;
+  d.exec = (cmd, args, opts) => {
+    if (cmd === 'claude' && first) {
+      first = false;
+      calls.push([cmd, ...args]);
+      return { code: 1, stdout: '', stderr: 'Claude Code is still loading your organization settings.' };
+    }
+    return exec(cmd, args, opts);
+  };
+  assert.match(runRoutine(cfg, 'brief', d).lines.join('\n'), /brief written/);
+  assert.deepEqual(
+    calls.map((c) => c[0]),
+    ['claude', 'sleep', 'claude'],
+  );
+});
 
 test('brief writes the answer into the daily note and notifies; skips non-working days', () => {
   const { cfg } = tmpEnv();
@@ -74,6 +104,56 @@ test('eod drafts the daily note (the model never commits), then commits the vaul
       .join(' '),
     'push -q',
   );
+});
+
+test('claude failures say the usage limit and its reset time in plain words', () => {
+  assert.equal(
+    claudeFailure("You've hit your weekly limit · resets Nov 19 at 7:30pm (Asia/Calcutta)"),
+    'Claude weekly usage limit reached, resets Nov 19 at 7:30pm (Asia/Calcutta)',
+  );
+  assert.equal(claudeFailure("You've hit your limit"), 'Claude usage limit reached');
+  assert.equal(claudeFailure('boom\nstack'), 'boom');
+});
+
+test('eod problems go to the log and the notification; one that repeats 3 runs says since when', () => {
+  const { cfg } = tmpEnv();
+  const log = routineLogPath(cfg, 'eod');
+  mkdirSync(join(cfg.paths.logs_dir, 'routines'), { recursive: true });
+  writeFileSync(
+    log,
+    [
+      '2026-10-14 19:04 routine eod',
+      '  problem: daily note: Claude weekly usage limit reached',
+      '2026-10-15 19:04 routine eod',
+      '  daily note drafted',
+      '2026-10-16 19:04 routine eod',
+      '  problem: daily note: Claude weekly usage limit reached',
+      '2026-10-17 19:04 routine eod skipped: not a working day',
+      '2026-10-17 19:04 routine eod',
+      '  problem: daily note: something else',
+      '',
+    ].join('\n'),
+  );
+  const { d, notes } = deps(MON);
+  const exec = d.exec;
+  d.exec = (cmd, args, opts) =>
+    cmd === 'claude'
+      ? { code: 1, stdout: '', stderr: "You've hit your weekly limit · resets 7:30pm (Asia/Calcutta)" }
+      : exec(cmd, args, opts);
+  const r = runRoutine(cfg, 'eod', d);
+  assert.ok(r.lines.includes('problem: daily note: Claude weekly usage limit reached, resets 7:30pm (Asia/Calcutta)'));
+  const daily = r.problems.find((p) => p.text.startsWith('daily note'))!;
+  assert.equal(daily.since, '2026-10-16', 'a clean run breaks a streak; a skipped run does not');
+  assert.match(
+    notes.at(-1)!,
+    /^End of day: \d problems?: .*daily note: Claude weekly usage limit reached, resets 7:30pm \(Asia\/Calcutta\) \(every run since 2026-10-16\)/,
+  );
+  // the desk reads the same back from the log once the CLI has written the run
+  writeFileSync(
+    log,
+    readFileSync(log, 'utf8') + `2026-10-19 19:04 routine eod\n${r.lines.map((l) => `  ${l}`).join('\n')}\n`,
+  );
+  assert.deepEqual(lastRunProblems(cfg, 'eod'), r.problems);
 });
 
 test('weekly writes the check note without calling the model', () => {

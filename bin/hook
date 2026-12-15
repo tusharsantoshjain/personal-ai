@@ -15,11 +15,14 @@ if [ "$event" = "PreToolUse" ] || [ -z "$event" ]; then
       printf '%s' "$input" | grep -Eq '\.env|\.netrc|\.pgpass|\.ssh/|id_rsa|id_ed25519|id_ecdsa|id_dsa|\.envrc|\.pem"|\.key"|\.p12"|\.pfx"|credentials|\.npmrc' || exit 0 ;;
     Write|Edit|MultiEdit|NotebookEdit|Agent|Task) ;;
     mcp__*)
-      printf '%s' "$tool" | grep -Eiq 'create|update|delete|send|post|add|edit|remove|transition|share|trash|publish|upload|archive|merge|assign|set|write|put|patch|move|rename|invite|schedule|reply|forward|complete|label|mark|apply|copy|append|insert|clear' || exit 0 ;;
+      printf '%s' "$tool" | grep -Eiq 'create|update|delete|send|post|add|edit|remove|transition|share|trash|publish|upload|archive|merge|assign|set|write|put|patch|move|rename|invite|schedule|reply|forward|complete|label|mark|apply|copy|append|insert|clear|submit|respond|connect|request' || exit 0 ;;
     *) exit 0 ;;
   esac
 fi
 
+# Claude Code started from the Dock or an IDE does not load nvm, so node can be missing from PATH.
+# shortcut: picks the last nvm v2x folder by name, fine until node v30.
+command -v node >/dev/null || PATH="$(ls -d "$HOME"/.nvm/versions/node/v2*/bin 2>/dev/null | tail -1):$PATH"
 LOGS="${PAI_LOGS_DIR:-$DIR/logs}"
 mkdir -p "$LOGS"
 out=$(printf '%s' "$input" | node "$DIR/src/hook-main.ts" 2>>"$LOGS/hook-stderr.log")

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Config, Repo } from '../config.ts';
 import { vaultFolder } from '../config.ts';
-import { runGit } from '../git.ts';
+import { asGithubUser, runGit } from '../git.ts';
 import { isProtected } from '../gate/index.ts';
 import { ticketsIn } from '../prs.ts';
 import { scrub } from '../scrub.ts';
@@ -34,13 +34,16 @@ export function selfEmails(cfg: Config): Set<string> {
 function nameRev(cwd: string, shas: string[], refs: string[]): Map<string, string> {
   const out = new Map<string, string>();
   if (!shas.length || !refs.length) return out;
-  const args = ['name-rev', '--name-only', '--annotate-stdin', ...refs.map((r) => `--refs=${r}`)];
-  const lines = runGit(cwd, args, { input: shas.join('\n') + '\n' }).split('\n');
-  shas.forEach((s, i) => {
-    const n = (lines[i] ?? '').trim();
-    if (n && n !== s && !n.includes('undefined'))
-      out.set(s, n.replace(/^(remotes\/)?origin\//, '').replace(/[~^].*$/, ''));
-  });
+  // Commits as arguments, not --annotate-stdin (git 2.38+). Batches keep each command under Windows' 32k limit.
+  for (let i = 0; i < shas.length; i += 500) {
+    const batch = shas.slice(i, i + 500);
+    const lines = runGit(cwd, ['name-rev', '--name-only', ...refs.map((r) => `--refs=${r}`), ...batch]).split('\n');
+    batch.forEach((s, j) => {
+      const n = (lines[j] ?? '').trim();
+      if (n && n !== s && !n.includes('undefined'))
+        out.set(s, n.replace(/^(remotes\/)?origin\//, '').replace(/[~^].*$/, ''));
+    });
+  }
   return out;
 }
 
@@ -164,7 +167,10 @@ export function syncCommits(cfg: Config, opts: { fetch?: boolean } = {}): SyncRe
       continue;
     }
     try {
-      if (opts.fetch) runGit(dir, ['fetch', '-q', '--prune', 'origin']);
+      if (opts.fetch && r.fetch !== false) {
+        const login = cfg.github.accounts.find((a) => a.orgs.includes(r.org))?.login;
+        runGit(dir, [...(login ? asGithubUser(login) : []), 'fetch', '-q', '--prune', 'origin']);
+      }
       const commits = readCommits(cfg, dir, emails);
       if (!commits.length) {
         rep.skipped++;

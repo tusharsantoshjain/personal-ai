@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { Config } from './config.ts';
 import { vaultFolder } from './config.ts';
 import { listRuns } from './runs.ts';
-import { missedRoutines } from './schedule.ts';
+import { lastRunProblems, missedRoutines, problemText, ROUTINES, type RoutineName } from './schedule.ts';
 import { localStamp, localWeekday } from './timeline.ts';
 
 /** Short context printed at session start. Pure reads, no network. */
@@ -17,6 +17,8 @@ export function sessionBrief(cfg: Config, now = new Date()): string {
     `Autonomy: ${a}.${a === 'autonomous' ? ` Runs without asking: ${cfg.approvals.autonomous_allow.join(', ')}.` : ' Risky actions ask the owner in chat.'}`,
   );
   lines.push(...missedRoutines(cfg, now));
+  for (const name of Object.keys(ROUTINES) as RoutineName[])
+    for (const p of lastRunProblems(cfg, name)) lines.push(`Routine ${name} problem: ${problemText(p)}`);
   const nowFile = join(cfg.paths.vault, vaultFolder(cfg, 'dashboard'), 'Now.md');
   if (existsSync(nowFile)) {
     const hours = Math.round((now.getTime() - statSync(nowFile).mtimeMs) / 3600_000);

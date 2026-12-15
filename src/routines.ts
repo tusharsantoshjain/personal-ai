@@ -7,12 +7,23 @@ import { isWorkingDay } from './desk.ts';
 import { RealGh, type GhClient } from './gh.ts';
 import { lintVault } from './lint.ts';
 import { rebuildNow } from './now.ts';
+import { writeCopilotInstructions } from './copilot.ts';
 import { loadSnapshot, runDigest } from './prs.ts';
 import { computeStats, formatStats } from './stats.ts';
 import { runSyncs, SYNC_NAMES } from './sync/index.ts';
-import { formatSyncReport } from './sync/report.ts';
+import { formatSyncReport, type SyncReport } from './sync/report.ts';
 import { promoteDaily } from './promote.ts';
-import { launchAgentsDir, routineLabel, routineLogPath, ROUTINES, type RoutineName } from './schedule.ts';
+import {
+  launchAgentsDir,
+  loggedRuns,
+  problemText,
+  routineLabel,
+  routineLogPath,
+  ROUTINES,
+  withStreaks,
+  type RoutineName,
+  type RoutineProblem,
+} from './schedule.ts';
 import { localDay, localStamp } from './timeline.ts';
 import { readVaultFile, upsertNote, writeIfChanged } from './vault.ts';
 
@@ -28,6 +39,8 @@ export interface RoutineDeps {
   gh: GhClient;
   now: Date;
   notify: (title: string, text: string) => void;
+  /** Blocking wait; tests pass a fake. */
+  sleep?: (ms: number) => void;
 }
 
 export const realExec: Exec = (cmd, args, opts = {}) => {
@@ -67,12 +80,37 @@ function dailyNote(cfg: Config, now: Date): { rel: string; day: string } {
 }
 
 function claude(cfg: Config, d: RoutineDeps, prompt: string, extra: string[] = []): { ok: boolean; text: string } {
-  const r = d.exec('claude', ['-p', prompt, '--output-format', 'text', ...extra], {
-    cwd: cfg.paths.workspace,
-    timeoutMs: 20 * 60_000,
-  });
+  const run = () =>
+    d.exec('claude', ['-p', prompt, '--output-format', 'text', ...extra], {
+      cwd: cfg.paths.workspace,
+      timeoutMs: 20 * 60_000,
+    });
+  let r = run();
+  // Claude Code refuses to start for a few seconds while it loads the organization's settings; one retry covers it
+  if (r.code !== 0 && /still loading/i.test(r.stderr + r.stdout)) {
+    (d.sleep ?? ((ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)))(30_000);
+    r = run();
+  }
   return { ok: r.code === 0, text: (r.code === 0 ? r.stdout : r.stderr || r.stdout).trim() };
 }
+
+/** Why a claude run failed, in plain words: the usage limit and its reset time, or the first line it printed. */
+export function claudeFailure(text: string): string {
+  const limit = /hit your (\w+ )?limit(?:\s*·\s*(resets [^\n]+))?/i.exec(text);
+  if (limit) return `Claude ${limit[1] ?? ''}usage limit reached${limit[2] ? `, ${limit[2].trim()}` : ''}`;
+  return text.split('\n')[0]!.slice(0, 200) || 'claude failed with no output';
+}
+
+/** A log line the desk, the notification and the session brief read back. The text before its first ": " names what failed. */
+const problem = (text: string) => `problem: ${text}`;
+
+const syncProblems = (reports: SyncReport[]) =>
+  reports
+    // "no tracker dumps" is expected on most days
+    .filter((r) => r.name !== 'tracker' && r.errors.length)
+    .map((r) =>
+      problem(`${r.name} sync: ${r.errors.length} error${r.errors.length > 1 ? 's' : ''}, first: ${r.errors[0]}`),
+    );
 
 /** Commit everything in the vault repo, and push when the vault has a remote. Returns what happened, for the log. */
 function commitVault(cfg: Config, d: RoutineDeps, message: string): string {
@@ -93,43 +131,51 @@ export interface RoutineResult {
   name: RoutineName;
   skipped?: string;
   lines: string[];
+  problems: RoutineProblem[];
+}
+
+/** What a routine did, for the log, and the notification text when nothing went wrong. */
+interface StepResult {
+  lines: string[];
+  note: string;
 }
 
 /** PR digest, Now.md and a model-written brief in the daily note. */
-function runBrief(cfg: Config, d: RoutineDeps): string[] {
+function runBrief(cfg: Config, d: RoutineDeps): StepResult {
   const lines: string[] = [];
   const digest = runDigest(cfg, d.gh);
   rebuildNow(cfg);
-  lines.push(
-    `prs: ${digest.prs.length} open, ${digest.prs.filter((p) => p.needs.length).length} need action${digest.errors.length ? `, ${digest.errors.length} errors` : ''}`,
-  );
+  lines.push(`prs: ${digest.prs.length} open, ${digest.prs.filter((p) => p.needs.length).length} need action`);
+  if (digest.errors.length)
+    lines.push(
+      problem(
+        `PR digest: ${digest.errors.length} error${digest.errors.length > 1 ? 's' : ''}, first: ${digest.errors[0]}`,
+      ),
+    );
   const reply = claude(cfg, d, 'What needs my attention?');
   const { rel } = dailyNote(cfg, d.now);
   upsertNote(cfg.paths.vault, rel, {
     blockId: 'brief',
     block: `## Morning brief (${localStamp(cfg, d.now).slice(11)})\n\n${reply.ok ? reply.text : `Brief failed: ${reply.text.slice(0, 300)}`}`,
   });
-  lines.push(reply.ok ? `brief written to ${rel}` : `brief failed: ${reply.text.slice(0, 200)}`);
-  d.notify(
-    'Morning brief',
-    reply.ok
-      ? (reply.text
-          .split('\n')
-          .find((l) => l.trim().startsWith('-'))
-          ?.replace(/^\s*-\s*/, '') ?? 'Ready in the daily note')
-      : 'Brief failed; see logs',
-  );
-  return lines;
+  lines.push(reply.ok ? `brief written to ${rel}` : problem(`brief: ${claudeFailure(reply.text)}`));
+  const firstBullet = reply.text
+    .split('\n')
+    .find((l) => l.trim().startsWith('-'))
+    ?.replace(/^\s*-\s*/, '');
+  return { lines, note: firstBullet ?? 'Ready in the daily note' };
 }
 
 /** All syncs, Now.md, lint, a model-drafted daily note, promotion to ticket and repo notes, and a vault commit. */
-function runEod(cfg: Config, d: RoutineDeps): string[] {
+function runEod(cfg: Config, d: RoutineDeps): StepResult {
   const lines: string[] = [];
   const reports = runSyncs(cfg, SYNC_NAMES, { gh: d.gh, fetch: true });
-  // "no tracker dumps" is expected on most days, so tracker errors stay out of the routine log
   for (const r of reports) lines.push(...formatSyncReport(r.name === 'tracker' ? { ...r, errors: [] } : r, 5));
+  lines.push(...syncProblems(reports));
   runDigest(cfg, d.gh);
   rebuildNow(cfg);
+  const copilot = writeCopilotInstructions(cfg);
+  if (copilot.path) lines.push(`copilot instructions: ${copilot.changed ? 'updated' : 'unchanged'}`);
   const findings = lintVault(cfg);
   lines.push(`lint: ${findings.length} findings`);
   const { rel, day } = dailyNote(cfg, d.now);
@@ -139,22 +185,18 @@ function runEod(cfg: Config, d: RoutineDeps): string[] {
     `End of day for ${day}. Fill the daily note ${cfg.paths.vault}/${rel}: What happened, Completed, Decisions, Blockers, Follow-ups, New knowledge, KPI evidence, Tomorrow, from \`pai timeline show --days 1\`, \`pai standup\` and Now.md. Keep the "Morning brief" block. Use simple everyday English, links to notes, no em dashes. Do not commit, push, post or message anyone.`,
     ['--permission-mode', 'acceptEdits'],
   );
-  lines.push(reply.ok ? 'daily note drafted' : `daily note failed: ${reply.text.slice(0, 200)}`);
+  lines.push(reply.ok ? 'daily note drafted' : problem(`daily note: ${claudeFailure(reply.text)}`));
   if (reply.ok) {
     const promoted = promoteDaily(cfg, rel, day);
     lines.push(`promote: ${promoted.tickets} ticket lines, ${promoted.repos} repo traps`);
   }
   const committed = commitVault(cfg, d, `EOD ${day}`);
-  lines.push(`vault commit: ${committed}`);
-  d.notify(
-    'End of day',
-    reply.ok ? `Daily note ready; vault ${committed}. Lint: ${findings.length}` : 'EOD draft failed; see logs',
-  );
-  return lines;
+  lines.push(/failed/.test(committed) ? problem(`vault commit: ${committed}`) : `vault commit: ${committed}`);
+  return { lines, note: `Daily note ready; vault ${committed}. Lint: ${findings.length}` };
 }
 
 /** Vault lint, stale PRs and usage into the Weekly Check dashboard. */
-function runWeekly(cfg: Config, d: RoutineDeps): string[] {
+function runWeekly(cfg: Config, d: RoutineDeps): StepResult {
   const lines: string[] = [];
   const findings = lintVault(cfg);
   const snap = loadSnapshot(cfg);
@@ -181,21 +223,32 @@ function runWeekly(cfg: Config, d: RoutineDeps): string[] {
     title: 'Weekly Check',
   });
   lines.push(`weekly: ${findings.length} lint findings, ${stale.length} stale PRs`);
-  d.notify('Weekly check', `${findings.length} lint findings, ${stale.length} stale PRs`);
-  return lines;
+  return { lines, note: `${findings.length} lint findings, ${stale.length} stale PRs` };
 }
 
-const ROUTINE_STEPS: Record<RoutineName, (cfg: Config, d: RoutineDeps) => string[]> = {
+const ROUTINE_STEPS: Record<RoutineName, (cfg: Config, d: RoutineDeps) => StepResult> = {
   brief: runBrief,
   eod: runEod,
   weekly: runWeekly,
 };
 const WORKING_DAY_ONLY: readonly RoutineName[] = ['brief', 'eod'];
+const TITLES: Record<RoutineName, string> = { brief: 'Morning brief', eod: 'End of day', weekly: 'Weekly check' };
 
+/** Run one routine and notify: its usual note, or its problems (with repeats marked) when something went wrong. */
 export function runRoutine(cfg: Config, name: RoutineName, d: RoutineDeps): RoutineResult {
   if (WORKING_DAY_ONLY.includes(name) && !isWorkingDay(cfg, d.now))
-    return { name, skipped: 'not a working day', lines: [] };
-  return { name, lines: ROUTINE_STEPS[name](cfg, d) };
+    return { name, skipped: 'not a working day', lines: [], problems: [] };
+  const { lines, note } = ROUTINE_STEPS[name](cfg, d);
+  const thisRun = lines.filter((l) => l.startsWith('problem: ')).map((l) => l.slice(9));
+  // this run is not in the log yet: the CLI writes it after
+  const problems = withStreaks([...loggedRuns(cfg, name), { day: localDay(cfg, d.now), problems: thisRun }]);
+  if (!problems.length) d.notify(TITLES[name], note);
+  else
+    d.notify(
+      `${TITLES[name]}: ${problems.length} problem${problems.length > 1 ? 's' : ''}`,
+      problems.map(problemText).join('; '),
+    );
+  return { name, lines, problems };
 }
 
 export function plist(cfg: Config, name: RoutineName, nodeBin: string): string {

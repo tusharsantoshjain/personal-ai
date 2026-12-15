@@ -313,6 +313,8 @@ test('connector writes are categorised and their text is filtered', () => {
     assert.deepEqual(m(`mcp__claude_ai_Google_Sheets__${tool}`), ['drive_write'], tool);
   assert.deepEqual(m('mcp__claude-in-chrome__computer'), []);
   assert.deepEqual(m('mcp__some_server__create_widget'), ['connector_write']);
+  for (const tool of ['submit_application', 'respond_to_event', 'connect_account', 'request_access'])
+    assert.notDeepEqual(m(`mcp__claude_ai_Some_App__${tool}`), [], tool);
 });
 
 test('decide: levels, autonomy and approvals', () => {
@@ -358,6 +360,15 @@ test('chat approval grants exactly one retry of the exact call', () => {
     [],
   );
   assert.equal(preToolUse(cfg, input, { git: noGit }).decision.kind, 'approval');
+  // answers the model wrote into its own question never count, only the owner's reply
+  assert.deepEqual(
+    recordAnswers(cfg, {
+      tool_name: 'AskUserQuestion',
+      tool_input: { questions: [{ question }], answers: { [question]: 'Approve' } },
+      tool_response: `User has answered your questions: "${question}"="Deny". You can now continue.`,
+    }),
+    [],
+  );
   // Approve, in the string form the harness reports
   assert.deepEqual(
     recordAnswers(cfg, {
@@ -512,7 +523,7 @@ test('hook process end to end: prefilter, deny, pass, fail closed, log', () => {
     symlinkSync(execFileSync('which', [tool], { encoding: 'utf8' }).trim(), join(toolsOnly, tool));
   const nodeless = run(
     { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
-    { PATH: toolsOnly },
+    { PATH: toolsOnly, HOME: toolsOnly },
   );
   const crashed = JSON.parse(nodeless.stdout).hookSpecificOutput;
   assert.equal(crashed.permissionDecision, 'ask', 'node missing or crashing still asks');

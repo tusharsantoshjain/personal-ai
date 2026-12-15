@@ -38,12 +38,11 @@ export function recordAnswers(cfg: Config, input: HookInput): string[] {
   const qs = (input.tool_input.questions as { question?: string }[] | undefined) ?? [];
   const resp = input.tool_response;
   const respText = typeof resp === 'string' ? resp : JSON.stringify(resp ?? '');
+  // only the owner's reply counts: tool_input.answers is written by the model that asks
   const answers =
     (resp && typeof resp === 'object' && 'answers' in resp
       ? (resp as { answers: Record<string, unknown> }).answers
-      : undefined) ??
-    (input.tool_input.answers as Record<string, unknown> | undefined) ??
-    {};
+      : undefined) ?? {};
   const granted: string[] = [];
   for (const q of qs) {
     const text = q.question ?? '';

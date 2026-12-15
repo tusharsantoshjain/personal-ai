@@ -1,6 +1,7 @@
 import { existsSync, rmSync } from 'node:fs';
 import { basename, join, relative } from 'node:path';
 import type { Config } from './config.ts';
+import { realPath } from './files.ts';
 import { tryGit } from './git.ts';
 import { workspaceRepos, worktrees } from './loose.ts';
 
@@ -10,12 +11,12 @@ import { workspaceRepos, worktrees } from './loose.ts';
  */
 export function finishTicket(cfg: Config, ticket: string): string[] {
   if (!/^[\w.-]+$/.test(ticket) || /^\.+$/.test(ticket)) throw new Error(`not a ticket or folder name: "${ticket}"`);
-  const ws = cfg.paths.workspace;
+  const ws = realPath(cfg.paths.workspace);
   const lines: string[] = [];
   let kept = 0;
   for (const repo of workspaceRepos(cfg)) {
     for (const worktree of worktrees(repo)) {
-      if (worktree === repo || !basename(worktree).endsWith(`-wt-${ticket}`)) continue;
+      if (worktree === realPath(repo) || !basename(worktree).endsWith(`-wt-${ticket}`)) continue;
       const where = relative(ws, worktree);
       const unpushed = Number(tryGit(worktree, ['rev-list', '--count', 'HEAD', '--not', '--remotes']) ?? 0);
       const reasonToKeep = tryGit(worktree, ['status', '--porcelain'])

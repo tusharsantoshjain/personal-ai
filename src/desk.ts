@@ -2,7 +2,7 @@ import type { Config } from './config.ts';
 import { vaultFolder } from './config.ts';
 import { loadSnapshot, ticketsIn, type PrState } from './prs.ts';
 import { listRuns } from './runs.ts';
-import { missedRuns, type RoutineName } from './schedule.ts';
+import { lastRunProblems, missedRuns, ROUTINES, type RoutineName, type RoutineProblem } from './schedule.ts';
 import type { Tone } from './style.ts';
 import { localDay, localStamp, localWeekday, readEvents, type TimelineEvent } from './timeline.ts';
 import { parseNote, readNotesIn, readVaultFile } from './vault.ts';
@@ -35,6 +35,8 @@ export interface DeskData {
   summary: DeskSummary;
   /** Installed routines that did not run when they were last due. */
   missedRoutines: RoutineName[];
+  /** Problems of each routine's last run; `since` when the same problem came back 3 runs in a row. */
+  routineProblems: (RoutineProblem & { routine: RoutineName })[];
   groups: { ticket: string; prs: DeskPr[] }[];
   reviews: DeskPr[];
   runs: { name: string; status: string; step: string; pr: string }[];
@@ -155,6 +157,9 @@ export function deskData(cfg: Config, now = new Date()): DeskData {
       reviews: reviews.length,
     },
     missedRoutines: missedRuns(cfg, now).map((run) => run.name),
+    routineProblems: (Object.keys(ROUTINES) as RoutineName[]).flatMap((routine) =>
+      lastRunProblems(cfg, routine).map((p) => ({ routine, ...p })),
+    ),
     groups,
     reviews,
     runs: listRuns(cfg, { open: true }).map((r) => ({

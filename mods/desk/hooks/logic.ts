@@ -27,13 +27,16 @@ export function worstTone(prs: Pr[]): Tone {
 
 /** The one-line summary kept in the status line, or undefined when there is nothing to say. */
 export function statusLine(desk: Desk): string | undefined {
-  const { summary, missedRoutines } = desk
+  const { summary, missedRoutines, routineProblems } = desk
   const parts = [
     summary.failing ? `${TONE_MARK.bad} ${summary.failing} broken` : '',
     summary.action ? `${TONE_MARK.warn} ${summary.action} need action` : '',
     summary.reviews ? `${summary.reviews} to review` : '',
     summary.approved ? `${TONE_MARK.good} ${summary.approved} approved` : '',
     missedRoutines.length ? `${TONE_MARK.bad} ${missedRoutines.join(', ')} missed` : '',
+    routineProblems.length
+      ? `${TONE_MARK.bad} ${routineProblems.length} routine problem${routineProblems.length > 1 ? 's' : ''}`
+      : '',
   ].filter(Boolean)
   return parts.length ? `Desk: ${parts.join(' \u00b7 ')}` : undefined
 }

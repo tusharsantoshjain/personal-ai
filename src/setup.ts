@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { Config } from './config.ts';
 import { loadConfig } from './config.ts';
 import { writeFileAtomic } from './files.ts';
+import { asGithubUser, gitReason, runGit } from './git.ts';
 import { handle } from './hook.ts';
 
 const settingsPathOf = (cfg: Config) => join(cfg.paths.workspace, '.claude', 'settings.json');
@@ -212,6 +213,28 @@ export interface Check {
   detail: string;
 }
 
+/**
+ * Can each GitHub account read its org? One `git ls-remote` per account, signed in the way commit sync fetches,
+ * against the first local repo of that org that sync fetches.
+ */
+export function githubSignInChecks(cfg: Config): Check[] {
+  return cfg.github.accounts.map(({ login, orgs }) => {
+    const name = `github sign-in ${login}`;
+    const repo = cfg.repositories.find(
+      (r) => orgs.includes(r.org) && r.fetch !== false && existsSync(join(cfg.paths.workspace, r.path, '.git')),
+    );
+    if (!repo) return { name, status: 'warn', detail: `no local repo of ${orgs.join(', ')} to test with` };
+    try {
+      runGit(join(cfg.paths.workspace, repo.path), [...asGithubUser(login), 'ls-remote', '-q', '--heads', 'origin'], {
+        timeoutMs: 30_000,
+      });
+      return { name, status: 'ok', detail: `reads ${repo.name}` };
+    } catch (e) {
+      return { name, status: 'fail', detail: `${repo.name}: ${gitReason(e) || (e as Error).message.split('\n')[0]}` };
+    }
+  });
+}
+
 export function doctor(configPath?: string): Check[] {
   const checks: Check[] = [];
   const add = (name: string, status: Check['status'], detail = '') => checks.push({ name, status, detail });
@@ -286,6 +309,7 @@ export function doctor(configPath?: string): Check[] {
       : 'fail',
     memoryLink,
   );
+  checks.push(...githubSignInChecks(cfg));
   // Hook self-test through the real script: a dangerous call must be denied, a harmless one must pass, a broken config must ask.
   const run = (input: object, env: Record<string, string> = {}) => {
     try {

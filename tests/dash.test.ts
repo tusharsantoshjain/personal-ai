@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { REPO_ROOT } from '../src/config.ts';
@@ -7,6 +8,9 @@ import { renderDash } from '../src/dash.ts';
 import { deskData, prBadges, prTone, snapshotAge } from '../src/desk.ts';
 import { saveSnapshot, type PrState } from '../src/prs.ts';
 import { tmpEnv } from './helpers.ts';
+
+// node --test sets FORCE_COLOR when run from a terminal; these tests check the plain-text output
+delete process.env.FORCE_COLOR;
 
 const NOW = new Date('2026-10-19T09:00:00Z');
 const pr = (number: number, over: Partial<PrState> = {}): PrState => ({
@@ -95,4 +99,16 @@ test('pai dash puts what needs you first, as plain text when not in a terminal',
     }).stdout;
   assert.match(cli({ FORCE_COLOR: '1' }), /\u001b\[31m✗\u001b\[39m/, 'a red cross in a terminal');
   assert.doesNotMatch(cli({ FORCE_COLOR: '0', NO_COLOR: '1' }), /\u001b\[/);
+});
+
+test('pai dash marks a routine whose last run had problems', () => {
+  const { cfg } = envWithPrs();
+  mkdirSync(join(cfg.paths.logs_dir, 'routines'), { recursive: true });
+  writeFileSync(
+    join(cfg.paths.logs_dir, 'routines', 'eod.log'),
+    '2026-10-16 19:04 routine eod\n  problem: commits sync: 30 errors, first: Repository not found\n',
+  );
+  const text = renderDash(cfg, NOW).join('\n');
+  assert.match(text, /✗ 1 routine problem/);
+  assert.match(text, /✗ eod {5}last ran 2026-10-16\n {5}commits sync: 30 errors, first: Repository not found/);
 });

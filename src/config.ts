@@ -17,6 +17,8 @@ export interface Repo {
   commit_format?: string;
   purpose?: string;
   read_only?: boolean;
+  /** false: commit sync never runs `git fetch` here (for a repo with no working login). */
+  fetch?: boolean;
 }
 
 export interface CommitFormat {
@@ -45,6 +47,8 @@ export interface Config {
     profile: string;
     claude_projects: string;
     claude_project_slug: string;
+    /** Where `pai copilot` writes Copilot CLI's global instructions; unset skips it. */
+    copilot_instructions?: string;
   };
   vault: {
     folders: Record<string, string>;
@@ -193,6 +197,9 @@ export function validateConfig(raw: unknown): Config {
     if (typeof v === 'string' && p !== 'claude_project_slug' && !isAbsolute(expandHome(v)))
       errors.push(`paths.${p}: must be absolute or start with ~`);
   }
+  const copilot = (raw.paths as Obj | undefined)?.copilot_instructions;
+  if (copilot !== undefined && (typeof copilot !== 'string' || !isAbsolute(expandHome(copilot))))
+    errors.push('paths.copilot_instructions: must be absolute or start with ~');
   need(raw, 'vault.folders', 'object');
   need(raw, 'vault.type_folders', 'object');
   need(raw, 'vault.memory_folder', 'string');
@@ -292,7 +299,7 @@ export function validateConfig(raw: unknown): Config {
 
   const cfg = raw as unknown as Config;
   for (const k of Object.keys(cfg.paths) as (keyof Config['paths'])[])
-    if (k !== 'claude_project_slug') cfg.paths[k] = expandHome(cfg.paths[k]);
+    if (k !== 'claude_project_slug') cfg.paths[k] = expandHome(cfg.paths[k]!);
   cfg.integrations ??= {};
   cfg.polling ??= {};
   cfg.notifications ??= {};
