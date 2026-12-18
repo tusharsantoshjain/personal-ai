@@ -16,7 +16,8 @@ export function sessionBrief(cfg: Config, now = new Date()): string {
   lines.push(
     `Autonomy: ${a}.${a === 'autonomous' ? ` Runs without asking: ${cfg.approvals.autonomous_allow.join(', ')}.` : ' Risky actions ask the owner in chat.'}`,
   );
-  lines.push(...missedRoutines(cfg, now));
+  // a routine's own Claude session would report that routine as missed, since it is logged only after it ends
+  if (!process.env.PAI_ROUTINE) lines.push(...missedRoutines(cfg, now));
   for (const name of Object.keys(ROUTINES) as RoutineName[])
     for (const p of lastRunProblems(cfg, name)) lines.push(`Routine ${name} problem: ${problemText(p)}`);
   const nowFile = join(cfg.paths.vault, vaultFolder(cfg, 'dashboard'), 'Now.md');

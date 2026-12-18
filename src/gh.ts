@@ -7,7 +7,8 @@ export interface GhClient {
 
 export class GhError extends Error {}
 
-const TRANSIENT = /timeout|ETIMEDOUT|ECONNRESET|502|503|504|rate limit|secondary rate|EAI_AGAIN|connection reset/i;
+const TRANSIENT =
+  /timeout|ETIMEDOUT|ECONNRESET|502|503|504|rate limit|secondary rate|EAI_AGAIN|connection reset|network is unreachable/i;
 
 export class RealGh implements GhClient {
   private tokens = new Map<string, string>();

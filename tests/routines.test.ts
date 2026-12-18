@@ -50,9 +50,41 @@ test('brief retries once when Claude Code is still loading its settings', () => 
   };
   assert.match(runRoutine(cfg, 'brief', d).lines.join('\n'), /brief written/);
   assert.deepEqual(
-    calls.map((c) => c[0]),
+    calls.map((c) => c[0]).filter((c) => c !== 'curl'),
     ['claude', 'sleep', 'claude'],
   );
+});
+
+test('brief and eod wait for the network after a wake, and say so when it never comes back', () => {
+  const { cfg } = tmpEnv();
+  const { d, calls } = deps(MON);
+  let down = 2;
+  d.sleep = (ms) => calls.push(['sleep', String(ms)]);
+  const exec = d.exec;
+  d.exec = (cmd, args, opts) =>
+    cmd === 'curl' && down-- > 0 ? { code: 7, stdout: '', stderr: '' } : exec(cmd, args, opts);
+  assert.ok(!runRoutine(cfg, 'brief', d).lines.some((l) => l.includes('network')));
+  assert.equal(calls.filter((c) => c[0] === 'sleep').length, 2);
+
+  const off = deps(MON);
+  off.d.sleep = () => {};
+  const offExec = off.d.exec;
+  off.d.exec = (cmd, args, opts) => (cmd === 'curl' ? { code: 7, stdout: '', stderr: '' } : offExec(cmd, args, opts));
+  const r = runRoutine(cfg, 'eod', off.d);
+  assert.equal(r.lines[0], 'problem: network: GitHub still unreachable after waiting 2 minutes');
+  assert.ok(r.problems.some((p) => p.text.startsWith('network:')));
+});
+
+test('routine Claude runs are marked so the session-start hook does not report the routine as missed', () => {
+  const { cfg } = tmpEnv();
+  const { d } = deps(MON);
+  const env: (Record<string, string> | undefined)[] = [];
+  const exec = d.exec;
+  runRoutine(cfg, 'brief', {
+    ...d,
+    exec: (cmd, args, opts) => (cmd === 'claude' && env.push(opts?.env), exec(cmd, args, opts)),
+  });
+  assert.deepEqual(env, [{ PAI_ROUTINE: '1' }], 'the session-start hook can tell a routine started it');
 });
 
 test('brief writes the answer into the daily note and notifies; skips non-working days', () => {
@@ -60,7 +92,8 @@ test('brief writes the answer into the daily note and notifies; skips non-workin
   const { d, calls, notes } = deps(MON);
   const r = runRoutine(cfg, 'brief', d);
   assert.equal(r.skipped, undefined);
-  assert.deepEqual(calls[0]!.slice(0, 3), ['claude', '-p', 'What needs my attention?']);
+  assert.deepEqual(calls[0]![0], 'curl', 'waits for the network first');
+  assert.deepEqual(calls[1]!.slice(0, 3), ['claude', '-p', 'What needs my attention?']);
   const note = readFileSync(join(cfg.paths.vault, '21-Timeline/Daily/2026-10-19.md'), 'utf8');
   assert.match(note, /## Morning brief \(\d\d:\d\d\)\n\nNeeds attention\n- api#2: Fix failing CI/);
   assert.match(note, /## Tomorrow/);

@@ -31,7 +31,7 @@ export interface Exec {
   (
     cmd: string,
     args: string[],
-    opts?: { cwd?: string; timeoutMs?: number },
+    opts?: { cwd?: string; timeoutMs?: number; env?: Record<string, string> },
   ): { code: number; stdout: string; stderr: string };
 }
 export interface RoutineDeps {
@@ -46,6 +46,7 @@ export interface RoutineDeps {
 export const realExec: Exec = (cmd, args, opts = {}) => {
   const r = spawnSync(cmd, args, {
     cwd: opts.cwd,
+    env: opts.env && { ...process.env, ...opts.env },
     encoding: 'utf8',
     timeout: opts.timeoutMs ?? 15 * 60_000,
     maxBuffer: 32 * 1024 * 1024,
@@ -79,16 +80,30 @@ function dailyNote(cfg: Config, now: Date): { rel: string; day: string } {
   return { rel, day };
 }
 
+const wait = (d: RoutineDeps, ms: number) =>
+  (d.sleep ?? ((t) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, t)))(ms);
+
+/** launchd runs a missed job on wake, often before Wi-Fi is back: wait up to 2 minutes for GitHub to answer. */
+function waitForNetwork(d: RoutineDeps): boolean {
+  for (let i = 0; i < 12; i++) {
+    if (d.exec('curl', ['-sS', '-o', '/dev/null', '--max-time', '5', 'https://api.github.com']).code === 0) return true;
+    wait(d, 10_000);
+  }
+  return false;
+}
+
 function claude(cfg: Config, d: RoutineDeps, prompt: string, extra: string[] = []): { ok: boolean; text: string } {
   const run = () =>
     d.exec('claude', ['-p', prompt, '--output-format', 'text', ...extra], {
       cwd: cfg.paths.workspace,
       timeoutMs: 20 * 60_000,
+      // its session-start check would report this very run as missed: it is logged only after it ends
+      env: { PAI_ROUTINE: '1' },
     });
   let r = run();
   // Claude Code refuses to start for a few seconds while it loads the organization's settings; one retry covers it
   if (r.code !== 0 && /still loading/i.test(r.stderr + r.stdout)) {
-    (d.sleep ?? ((ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)))(30_000);
+    wait(d, 30_000);
     r = run();
   }
   return { ok: r.code === 0, text: (r.code === 0 ? r.stdout : r.stderr || r.stdout).trim() };
@@ -232,13 +247,20 @@ const ROUTINE_STEPS: Record<RoutineName, (cfg: Config, d: RoutineDeps) => StepRe
   weekly: runWeekly,
 };
 const WORKING_DAY_ONLY: readonly RoutineName[] = ['brief', 'eod'];
+const NEEDS_NETWORK: readonly RoutineName[] = ['brief', 'eod'];
 const TITLES: Record<RoutineName, string> = { brief: 'Morning brief', eod: 'End of day', weekly: 'Weekly check' };
 
 /** Run one routine and notify: its usual note, or its problems (with repeats marked) when something went wrong. */
 export function runRoutine(cfg: Config, name: RoutineName, d: RoutineDeps): RoutineResult {
   if (WORKING_DAY_ONLY.includes(name) && !isWorkingDay(cfg, d.now))
     return { name, skipped: 'not a working day', lines: [], problems: [] };
-  const { lines, note } = ROUTINE_STEPS[name](cfg, d);
+  const offline = NEEDS_NETWORK.includes(name) && !waitForNetwork(d);
+  const step = ROUTINE_STEPS[name](cfg, d);
+  const note = step.note;
+  const lines = [
+    ...(offline ? [problem('network: GitHub still unreachable after waiting 2 minutes')] : []),
+    ...step.lines,
+  ];
   const thisRun = lines.filter((l) => l.startsWith('problem: ')).map((l) => l.slice(9));
   // this run is not in the log yet: the CLI writes it after
   const problems = withStreaks([...loggedRuns(cfg, name), { day: localDay(cfg, d.now), problems: thisRun }]);
